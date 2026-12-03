@@ -11,6 +11,7 @@ pub mod auth;
 pub mod data;
 pub mod dkim;
 pub mod ehlo;
+pub(crate) mod greeting_policy;
 pub mod hooks;
 pub mod mail;
 pub mod milter;

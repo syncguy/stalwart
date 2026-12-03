@@ -157,7 +157,8 @@ impl Server {
                 .await;
 
                 if bootstrap.errors.is_empty() {
-                    let core = Core::parse(&mut bootstrap, storage).await;
+                    let mut core = Core::parse(&mut bootstrap, storage).await;
+                    core.retain_greeting_policy(&self.inner.shared_core.load());
 
                     if bootstrap.errors.is_empty() {
                         let mut servers = Listeners::parse(&mut bootstrap).await;

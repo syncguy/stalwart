@@ -346,7 +346,9 @@ impl<T: SessionStream> Session<T> {
                                     Details = syntax
                                 );
 
-                                if !self.params.ehlo_reject_non_fqdn && syntax.starts_with("EHLO ")
+                                if !self.params.ehlo_reject_non_fqdn
+                                    && !self.params.greeting_policy.requires_greeting()
+                                    && syntax.starts_with("EHLO ")
                                 {
                                     self.handle_ehlo("null".into(), true).await?
                                 } else {

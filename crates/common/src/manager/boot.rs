@@ -200,7 +200,8 @@ impl BootManager {
         match import_export {
             StoreOp::None => {
                 // Parse components
-                let core = Core::parse(&mut bootstrap, storage).await;
+                let mut core = Core::parse(&mut bootstrap, storage).await;
+                core.load_greeting_policy(&mut bootstrap, &servers).await;
                 let data = Data::parse(&mut bootstrap).await;
                 let (cache, swap_rx) = Caches::parse(&mut bootstrap, &core.storage).await;
 

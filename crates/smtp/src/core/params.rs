@@ -42,6 +42,9 @@ impl<T: SessionStream> Session<T> {
         self.params.ehlo_require = self.eval_if(&ec.require).await.unwrap_or(true);
         self.params.ehlo_reject_non_fqdn = self.eval_if(&ec.reject_non_fqdn).await.unwrap_or(true);
 
+        self.params.greeting_policy = self.greeting_policy_for_session();
+        self.params.ehlo_require |= self.params.greeting_policy.requires_greeting();
+
         // Auth parameters
         let ac = &self.server.core.smtp.session.auth;
         self.params.auth_require = self.eval_if(&ac.require).await.unwrap_or(false);
