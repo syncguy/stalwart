@@ -62,9 +62,28 @@ impl GreetingPolicyConfig {
 
     fn parse(contents: &str) -> Result<Self, String> {
         // Windows Notepad can write a UTF-8 BOM.
+        let contents = contents.strip_prefix('\u{feff}').unwrap_or(contents);
+        // Serde derives also accept positional arrays for structs, and Option
+        // treats explicit null as absence. Require the documented JSON shapes.
+        let shape: serde_json::Value =
+            serde_json::from_str(contents).map_err(|err| err.to_string())?;
+        let greeting = shape
+            .as_object()
+            .and_then(|root| root.get("smtp"))
+            .and_then(serde_json::Value::as_object)
+            .and_then(|smtp| smtp.get("greeting"))
+            .and_then(serde_json::Value::as_object)
+            .ok_or("extensions, smtp and smtp.greeting must be JSON objects")?;
+        if let Some(listeners) = greeting.get("listeners")
+            && !listeners.is_array()
+        {
+            return Err("listeners must be an array of strings when present".into());
+        }
+
+        // Parse the original text, not Value: preserve duplicate-field errors
+        // (a Value would retain only the last occurrence of a duplicate key).
         let extensions: Extensions =
-            serde_json::from_str(contents.strip_prefix('\u{feff}').unwrap_or(contents))
-                .map_err(|err| err.to_string())?;
+            serde_json::from_str(contents).map_err(|err| err.to_string())?;
         if extensions.version != 1 {
             return Err(format!(
                 "Unsupported extensions version {}",
@@ -196,6 +215,69 @@ mod tests {
             &DEFAULT.replace("\"tarpitSeconds\": 0", "\"tarpitSeconds\": null"),
         ] {
             assert!(GreetingPolicyConfig::parse(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn strict_object_shapes_and_listener_values() {
+        for text in [
+            r#"[1,{"greeting":{"rejectBareIp":true,"rejectBracketedIp":false,"tarpitSeconds":0}}]"#,
+            r#"{"version":1,"smtp":[{"rejectBareIp":true,"rejectBracketedIp":false,"tarpitSeconds":0}]}"#,
+            r#"{"version":1,"smtp":{"greeting":[true,false,0,null]}}"#,
+            r#"{"version":1,"smtp":{"greeting":[true,false,0,["edge"]]}}"#,
+            r#"{"version":1,"smtp":null}"#,
+            r#"{"version":1,"smtp":{"greeting":null}}"#,
+        ] {
+            assert!(GreetingPolicyConfig::parse(text).is_err(), "{text}");
+        }
+
+        let global = r#"{"version":1,"smtp":{"greeting":{"rejectBareIp":true,"rejectBracketedIp":false,"tarpitSeconds":0}}}"#;
+        let config = GreetingPolicyConfig::parse(global).unwrap();
+        assert!(config.applies_to("edge"));
+        assert!(config.applies_to("submission"));
+
+        for value in [
+            "null",
+            "true",
+            "42",
+            r#""edge""#,
+            "{}",
+            "[]",
+            "[null]",
+            "[1]",
+            "[true]",
+            "[{}]",
+        ] {
+            let text = global.replace(
+                "\"tarpitSeconds\":0",
+                &format!("\"tarpitSeconds\":0,\"listeners\":{value}"),
+            );
+            assert!(GreetingPolicyConfig::parse(&text).is_err(), "{text}");
+        }
+        let scoped = global.replace(
+            "\"tarpitSeconds\":0",
+            r#""tarpitSeconds":0,"listeners":["edge","relay"]"#,
+        );
+        let config = GreetingPolicyConfig::parse(&scoped).unwrap();
+        assert!(config.applies_to("edge"));
+        assert!(config.applies_to("relay"));
+        assert!(!config.applies_to("submission"));
+    }
+
+    #[test]
+    fn shape_check_does_not_hide_duplicates() {
+        let greeting = r#"{"rejectBareIp":true,"rejectBracketedIp":false,"tarpitSeconds":0}"#;
+        for text in [
+            format!(r#"{{"version":1,"version":1,"smtp":{{"greeting":{greeting}}}}}"#),
+            format!(r#"{{"version":1,"smtp":{{"greeting":{greeting}}},"smtp":{{"greeting":{greeting}}}}}"#),
+            format!(r#"{{"version":1,"smtp":{{"greeting":{greeting},"greeting":{greeting}}}}}"#),
+            r#"{"version":1,"smtp":{"greeting":{"rejectBareIp":true,"rejectBracketedIp":false,"tarpitSeconds":0,"listeners":null,"listeners":["edge"]}}}"#.to_string(),
+            r#"{"version":1,"smtp":{"greeting":{"rejectBareIp":false,"rejectBareIp":true,"rejectBracketedIp":false,"tarpitSeconds":0}}}"#.to_string(),
+        ] {
+            assert!(
+                GreetingPolicyConfig::parse(&text).unwrap_err().contains("duplicate field"),
+                "{text}"
+            );
         }
     }
 

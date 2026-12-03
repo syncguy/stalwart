@@ -67,20 +67,33 @@ jobs:
           cargo +nightly -Z build-std=std,panic_abort build --release --locked --target x86_64-win7-windows-msvc -p stalwart --no-default-features --features "sqlite postgres rocks s3 redis keep nats enterprise exchange"
           if ($LASTEXITCODE -ne 0) { throw "Stalwart cross-target build failed" }
 
-      - name: Record executable SHA256
+      - name: Stage experimental executable and extensions sample; record SHA256
         if: success()
         shell: pwsh
         run: |
-          $exe = "target\x86_64-win7-windows-msvc\release\stalwart.exe"
-          if (-not (Test-Path $exe)) { throw "Expected stalwart.exe not found" }
-          Get-Item $exe | Select-Object FullName, Length
-          Get-FileHash $exe -Algorithm SHA256 | Format-List
+          $artifactDir = Join-Path $env:RUNNER_TEMP "stalwart-smtp-greet-artifact"
+          $files = @(
+            "target\x86_64-win7-windows-msvc\release\stalwart.exe"
+            "resources\extensions.json"
+          )
+          New-Item -ItemType Directory -Path $artifactDir -Force | Out-Null
+          foreach ($file in $files) {
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
+              throw "Expected artifact file not found: $file"
+            }
+            Copy-Item -LiteralPath $file -Destination $artifactDir -ErrorAction Stop
+            $staged = Join-Path $artifactDir (Split-Path -Leaf $file)
+            Get-Item -LiteralPath $staged | Select-Object FullName, Length
+            Get-FileHash -LiteralPath $staged -Algorithm SHA256 | Format-List
+          }
 
-      - name: Upload experimental executable
+      - name: Upload experimental executable and extensions sample
         if: success()
         uses: actions/upload-artifact@v4
         with:
           name: stalwart-win2008r2-EXTENDED-EXCHANGE-EXPERIMENTAL
-          path: target/x86_64-win7-windows-msvc/release/stalwart.exe
+          path: |
+            ${{ runner.temp }}/stalwart-smtp-greet-artifact/stalwart.exe
+            ${{ runner.temp }}/stalwart-smtp-greet-artifact/extensions.json
           if-no-files-found: error
           retention-days: 7
