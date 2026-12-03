@@ -5,7 +5,7 @@ name: Windows Server 2008 R2 compatibility experiment
 on:
   push:
     branches:
-      - win2008r2
+      - win2008r2-smtp-greet
     paths:
       - .github/workflows/win2008r2.yml
   workflow_dispatch:
