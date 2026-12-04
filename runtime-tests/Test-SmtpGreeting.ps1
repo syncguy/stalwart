@@ -1,6 +1,6 @@
 ﻿#requires -version 2.0
 <#
-SMTP-GREET-01 v1.1: протокольный тест для изолированного стенда Stalwart 1.2.2.
+SMTP-GREET-01 v1.2: протокольный тест для изолированного стенда Stalwart.
 PowerShell 2.0 / .NET Framework, TCP SMTP (без STARTTLS, AUTH и доставки писем).
 Baseline (по умолчанию) снимает ответы обычного сервера без оценок PASS/FAIL.
 Другие профили задают ОЖИДАЕМЫЕ настройки; скрипт не меняет extensions.json или AllowedIp.
@@ -65,6 +65,72 @@ function Status([string]$Message, [ConsoleColor]$Color = 'Gray') {
     Trace $Message
     Write-Host $Message -ForegroundColor $Color
 }
+# Optional version detection; a local executable does not identify a remote SMTP peer.
+function Test-LocalSmtpTarget([string]$Name) {
+    if ($Name -eq 'localhost' -or $Name -eq $env:COMPUTERNAME) { return $true }
+    $address = $null
+    if (-not [System.Net.IPAddress]::TryParse($Name, [ref]$address)) { return $false }
+    if ([System.Net.IPAddress]::IsLoopback($address)) { return $true }
+    foreach ($adapter in [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+        foreach ($unicast in $adapter.GetIPProperties().UnicastAddresses) {
+            if ($address.Equals($unicast.Address)) { return $true }
+        }
+    }
+    return $false
+}
+
+function Read-StalwartVersion([string]$Path) {
+    $child = $null
+    try {
+        if (-not $Path -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
+        $info = New-Object System.Diagnostics.ProcessStartInfo
+        $info.FileName = $Path
+        $info.Arguments = '--version'
+        $info.UseShellExecute = $false
+        $info.CreateNoWindow = $true
+        $info.RedirectStandardOutput = $true
+        $info.RedirectStandardError = $true
+        $child = [System.Diagnostics.Process]::Start($info)
+        if ($null -eq $child) { return $null }
+        if (-not $child.WaitForExit(5000)) {
+            try { $child.Kill() } catch {}
+            return $null
+        }
+        if ($child.ExitCode -ne 0) { return $null }
+        $version = $child.StandardOutput.ReadToEnd().Trim()
+        if ($version -match '^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)*$') { return $version }
+    } catch {
+        # Missing access, missing metadata or launch failure must not fail the test.
+    } finally {
+        if ($null -ne $child) { $child.Dispose() }
+    }
+    return $null
+}
+
+function Show-LocalStalwartVersion {
+    try {
+        if (-not (Test-LocalSmtpTarget $Server)) { return }
+    } catch { return }
+    $paths = @()
+    try {
+        $paths = @(Get-WmiObject -Class Win32_Process -Filter "Name = 'stalwart.exe'" -ErrorAction Stop |
+            ForEach-Object { $_.ExecutablePath } |
+            Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } |
+            Sort-Object -Unique)
+    } catch {}
+    if ($paths.Count -eq 1) {
+        $version = Read-StalwartVersion $paths[0]
+        if ($version) {
+            Status ('Версия Stalwart: {0} (исполняемый файл запущенного процесса)' -f $version)
+            return
+        }
+    }
+    $version = Read-StalwartVersion 'C:\Program Files\Stalwart\bin\stalwart.exe'
+    if ($version) {
+        Status ('Версия Stalwart: {0} (стандартный путь)' -f $version)
+    }
+}
+
 function Read-Reply($Connection) {
     try {
     $lines = New-Object 'System.Collections.Generic.List[string]'
@@ -250,7 +316,8 @@ function Run-Case([string]$Name, [scriptblock]$Body) {
     }
 }
 
-Status 'SMTP-GREET-01 v1.1 | лабораторный SMTP-тест Stalwart 1.2.2' Cyan
+Status 'SMTP-GREET-01 v1.2 | лабораторный SMTP-тест Stalwart' Cyan
+Show-LocalStalwartVersion
 Status ('Цель: {0}:{1}; профиль: {2}; AllowedIp (ожидание): {3}; Tarpit: {4} с' -f $Server, $Port, $Mode, $AllowedIp.IsPresent, $TarpitSeconds)
 Status ('Источник: {0}; допустимое имя: {1}; таймаут ответа: {2} мс; пауза: {3} с' -f $(if ($SourceIp) {$SourceIp} else {'автоматически'}), $GreetingName, $script:ReadTimeoutMs, $PauseSeconds)
 Status ('Журнал: ' + $script:LogFile)
