@@ -1,5 +1,6 @@
 # Stalwart: extended NT 6.1 build with Exchange protocols and operator runtime tests.
 # 2026-12-04: common packaging for compatibility and SMTP-GREET-01 branches.
+# Operator-authorized Stalwart 1.2.3 SMTP-GREET-01 laboratory CI (2026-12-04).
 name: Windows Server 2008 R2 compatibility experiment
 
 on:
