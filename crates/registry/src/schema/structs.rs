@@ -6415,6 +6415,8 @@ pub struct SpamSettings {
     pub qr_code_max_image_size: u64,
     #[serde(rename = "qrCodeFetchRemote")]
     pub qr_code_fetch_remote: bool,
+    #[serde(rename = "greylistRetryAfter")]
+    pub greylist_retry_after: Option<Duration>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
