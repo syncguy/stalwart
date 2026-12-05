@@ -72716,7 +72716,7 @@ impl Pickle for SpamSettings {
                 None
             }
         } else {
-            Some("https://github.com/stalwartlabs/spam-filter/releases/latest/download/spam-filter-rules.json.gz".to_string())
+            None
         };
         let field8: u64 = if block.has(8) {
             Pickle::unpickle(stream)?
@@ -72794,7 +72794,7 @@ impl Default for SpamSettings {
             score_reject: Float::new(0.0f64),
             score_spam: Float::new(5.0f64),
             trust_replies: true,
-            spam_filter_rules_url: Some("https://github.com/stalwartlabs/spam-filter/releases/latest/download/spam-filter-rules.json.gz".to_string()),
+            spam_filter_rules_url: None,
             max_body_text: 262144u64,
             max_attachment_text: 65536u64,
             max_message_text: 1048576u64,
