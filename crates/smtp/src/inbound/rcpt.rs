@@ -11,7 +11,7 @@ use crate::{
 };
 use ahash::AHashSet;
 use common::{
-    KV_GREYLIST,
+    BuildServer, KV_GREYLIST,
     config::smtp::session::Stage,
     network::{RcptResolution, SessionStream},
     scripts::ScriptModification,
@@ -21,8 +21,11 @@ use smtp_proto::{
     RCPT_NOTIFY_DELAY, RCPT_NOTIFY_FAILURE, RCPT_NOTIFY_NEVER, RCPT_NOTIFY_SUCCESS, RcptTo,
     request::parser::POSTMASTER,
 };
-use std::borrow::Cow;
-use store::dispatch::lookup::KeyValue;
+use std::{
+    borrow::Cow,
+    time::{SystemTime, UNIX_EPOCH},
+};
+use store::{Deserialize, InMemoryStore, Value, dispatch::lookup::KeyValue};
 use trc::{SecurityEvent, SmtpEvent};
 use utils::DomainPart;
 
@@ -286,9 +289,9 @@ impl<T: SessionStream> Session<T> {
         }
 
         if self.is_allowed().await {
-            // Greylist
-            if let Some(greylist_duration) = self
-                .server
+            // Read the current policy even on an SMTP connection opened before a reload.
+            let greylist_server = self.server.inner.build_server();
+            if let Some(greylist_duration) = greylist_server
                 .core
                 .spam
                 .grey_list_expiry
@@ -306,58 +309,95 @@ impl<T: SessionStream> Session<T> {
                 hasher.update(&(from_addr.len() as u64).to_be_bytes());
                 hasher.update(from_addr);
                 hasher.update(to_addr);
-                let mut key = Vec::with_capacity(blake3::OUT_LEN + 1);
-                key.push(KV_GREYLIST);
-                key.extend_from_slice(hasher.finalize().as_bytes());
-
-                match self
-                    .server
-                    .in_memory_store()
-                    .key_exists(key.as_slice())
+                let digest = hasher.finalize();
+                if let Some(retry_after_ms) = greylist_server.core.spam.greylist_retry_after_ms {
+                    match timed_greylist(
+                        greylist_server.in_memory_store(),
+                        digest.as_bytes(),
+                        greylist_duration,
+                        retry_after_ms,
+                    )
                     .await
-                {
-                    Ok(true) => (),
-                    Ok(false) => {
-                        match self
-                            .server
-                            .in_memory_store()
-                            .key_set(KeyValue::new(key, vec![]).expires(greylist_duration))
-                            .await
-                        {
-                            Ok(_) => {
-                                let rcpt = self.data.rcpt_to.pop().unwrap();
+                    {
+                        Ok(true) => (),
+                        Ok(false) => {
+                            let rcpt = self.data.rcpt_to.pop().unwrap();
+                            trc::event!(
+                                Smtp(SmtpEvent::RcptToGreylisted),
+                                SpanId = self.data.session_id,
+                                To = rcpt.address_lcase,
+                                Details = "Minimum greylist retry interval not reached.",
+                                Limit = retry_after_ms,
+                            );
 
-                                trc::event!(
-                                    Smtp(SmtpEvent::RcptToGreylisted),
-                                    SpanId = self.data.session_id,
-                                    To = rcpt.address_lcase,
-                                );
-
-                                return self
-                                    .write(
-                                        concat!(
-                                            "452 4.2.2 Greylisted, please try ",
-                                            "again in a few moments.\r\n"
-                                        )
-                                        .as_bytes(),
-                                    )
-                                    .await;
-                            }
-                            Err(err) => {
-                                trc::error!(
-                                    err.span_id(self.data.session_id)
-                                        .caused_by(trc::location!())
-                                        .details("Failed to set greylist.")
-                                );
-                            }
+                            return self
+                                .write(b"452 4.2.2 Greylisted, please try again later.\r\n")
+                                .await;
+                        }
+                        Err(err) => {
+                            trc::error!(
+                                err.span_id(self.data.session_id)
+                                    .caused_by(trc::location!())
+                                    .details("Failed to check timed greylist.")
+                            );
+                            self.data.rcpt_to.pop();
+                            return self
+                                .write(b"451 4.3.0 Greylisting temporarily unavailable.\r\n")
+                                .await;
                         }
                     }
-                    Err(err) => {
-                        trc::error!(
-                            err.span_id(self.data.session_id)
-                                .caused_by(trc::location!())
-                                .details("Failed to check greylist.")
-                        );
+                } else {
+                    let mut key = Vec::with_capacity(blake3::OUT_LEN + 1);
+                    key.push(KV_GREYLIST);
+                    key.extend_from_slice(digest.as_bytes());
+
+                    match greylist_server
+                        .in_memory_store()
+                        .key_exists(key.as_slice())
+                        .await
+                    {
+                        Ok(true) => (),
+                        Ok(false) => {
+                            match greylist_server
+                                .in_memory_store()
+                                .key_set(KeyValue::new(key, vec![]).expires(greylist_duration))
+                                .await
+                            {
+                                Ok(_) => {
+                                    let rcpt = self.data.rcpt_to.pop().unwrap();
+
+                                    trc::event!(
+                                        Smtp(SmtpEvent::RcptToGreylisted),
+                                        SpanId = self.data.session_id,
+                                        To = rcpt.address_lcase,
+                                    );
+
+                                    return self
+                                        .write(
+                                            concat!(
+                                                "452 4.2.2 Greylisted, please try ",
+                                                "again in a few moments.\r\n"
+                                            )
+                                            .as_bytes(),
+                                        )
+                                        .await;
+                                }
+                                Err(err) => {
+                                    trc::error!(
+                                        err.span_id(self.data.session_id)
+                                            .caused_by(trc::location!())
+                                            .details("Failed to set greylist.")
+                                    );
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            trc::error!(
+                                err.span_id(self.data.session_id)
+                                    .caused_by(trc::location!())
+                                    .details("Failed to check greylist.")
+                            );
+                        }
                     }
                 }
             }
@@ -531,5 +571,122 @@ impl<T: SessionStream> Session<T> {
                 .await?;
             Err(())
         }
+    }
+}
+
+// The extra byte gives timestamp entries a different key length from legacy
+// existence-only entries. Changing a positive retry interval does not change this key.
+const GREYLIST_TIMED_VERSION: u8 = 1;
+
+async fn timed_greylist(
+    store: &InMemoryStore,
+    digest: &[u8; blake3::OUT_LEN],
+    expiry_secs: u64,
+    retry_after_ms: u64,
+) -> trc::Result<bool> {
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|duration| u64::try_from(duration.as_millis()).ok())
+        .filter(|&timestamp| timestamp != 0)
+        .ok_or_else(|| {
+            trc::StoreEvent::DataCorruption
+                .into_err()
+                .details("Invalid system time for timed greylisting.")
+        })?;
+
+    let mut timed_key = [0u8; blake3::OUT_LEN + 1];
+    timed_key[0] = GREYLIST_TIMED_VERSION;
+    timed_key[1..].copy_from_slice(digest);
+
+    // Atomically insert the first-seen timestamp only if the key is absent.
+    // Existing entries must never have their first-seen time or TTL refreshed.
+    if store
+        .try_lease(KV_GREYLIST, &timed_key, now_ms, expiry_secs)
+        .await?
+    {
+        return Ok(false);
+    }
+
+    let key = KeyValue::<()>::build_key(KV_GREYLIST, timed_key);
+    match store.key_get::<GreylistFirstSeen>(key.as_slice()).await? {
+        Some(GreylistFirstSeen(first_seen)) => {
+            Ok(greylist_retry_allowed(now_ms, first_seen, retry_after_ms))
+        }
+        // The key may have expired between the atomic insert and the read.
+        None => Ok(false),
+    }
+}
+
+fn greylist_retry_allowed(now_ms: u64, first_seen_ms: u64, retry_after_ms: u64) -> bool {
+    first_seen_ms != 0
+        && now_ms >= first_seen_ms
+        && now_ms - first_seen_ms >= retry_after_ms
+}
+
+#[derive(Debug)]
+struct GreylistFirstSeen(u64);
+
+impl Deserialize for GreylistFirstSeen {
+    fn deserialize(bytes: &[u8]) -> trc::Result<Self> {
+        // Redis stores the lease token as decimal ASCII. The local lookup store
+        // exposes it in big-endian binary format.
+        let timestamp = if !bytes.is_empty() && bytes.iter().all(u8::is_ascii_digit) {
+            std::str::from_utf8(bytes)
+                .ok()
+                .and_then(|value| value.parse::<u64>().ok())
+        } else {
+            <[u8; 8]>::try_from(bytes).ok().map(u64::from_be_bytes)
+        };
+        timestamp.filter(|&value| value != 0).map(Self).ok_or_else(|| {
+            trc::StoreEvent::DataCorruption
+                .into_err()
+                .details("Invalid timed greylist timestamp.")
+        })
+    }
+}
+
+impl From<Value<'static>> for GreylistFirstSeen {
+    fn from(_: Value<'static>) -> Self {
+        // Static/HTTP lookup stores do not support atomic leases.
+        Self(0)
+    }
+}
+
+#[cfg(test)]
+mod timed_greylist_tests {
+    use super::*;
+
+    #[test]
+    fn retry_threshold_and_policy_changes() {
+        let first = 1_800_000_000_000;
+        assert!(!greylist_retry_allowed(first, first, 40_000));
+        assert!(!greylist_retry_allowed(first + 39_999, first, 40_000));
+        assert!(greylist_retry_allowed(first + 40_000, first, 40_000));
+        assert!(!greylist_retry_allowed(first + 40_000, first, 3_600_000));
+        assert!(greylist_retry_allowed(first + 3_600_000, first, 3_600_000));
+        assert!(!greylist_retry_allowed(first + 3_600_000, first, 28_800_000));
+        assert!(greylist_retry_allowed(first + 28_800_000, first, 28_800_000));
+        assert!(greylist_retry_allowed(first + 1_000_000, first, 40_000));
+        assert!(!greylist_retry_allowed(first - 1, first, 40_000));
+        assert!(!greylist_retry_allowed(first, 0, 40_000));
+    }
+
+    #[test]
+    fn lease_token_formats() {
+        let first = 1_800_000_000_000u64;
+        assert_eq!(
+            GreylistFirstSeen::deserialize(&first.to_be_bytes()).unwrap().0,
+            first
+        );
+        assert_eq!(
+            GreylistFirstSeen::deserialize(first.to_string().as_bytes())
+                .unwrap()
+                .0,
+            first
+        );
+        assert!(GreylistFirstSeen::deserialize(&[]).is_err());
+        assert!(GreylistFirstSeen::deserialize(b"0").is_err());
+        assert!(GreylistFirstSeen::deserialize(b"invalid").is_err());
     }
 }
