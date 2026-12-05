@@ -72683,7 +72683,7 @@ impl Pickle for SpamSettings {
         }
         let block = stream.open_block()?;
         let field0: bool = if block.has(0) { block.flag(0) } else { true };
-        let field1: bool = if block.has(1) { block.flag(1) } else { true };
+        let field1: bool = if block.has(1) { block.flag(1) } else { false };
         let field2: Option<Duration> = if block.has(2) {
             if block.flag(2) {
                 Some(Pickle::unpickle(stream)?)
@@ -72788,7 +72788,7 @@ impl Default for SpamSettings {
     fn default() -> Self {
         Self {
             trust_contacts: true,
-            enable: true,
+            enable: false,
             greylist_for: Default::default(),
             score_discard: Float::new(0.0f64),
             score_reject: Float::new(0.0f64),
