@@ -923,6 +923,7 @@ pub enum Property {
     GrantTypes = 699,
     GreetingTimeout = 605,
     GreylistFor = 905,
+    GreylistRetryAfter = 60000,
     GroupClass = 566,
     GroupId = 548,
     GroupwareLarge = 175,
