@@ -72549,6 +72549,21 @@ impl ObjectImpl for SpamSettings {
 
     fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
         let neb = errors.len();
+        if let Some(retry_after) = self.greylist_retry_after {
+            // The lookup store uses whole seconds for expiry. Leave a full second
+            // between the retry threshold and expiry, including rounding.
+            if !retry_after.is_valid()
+                || self.greylist_for.is_none_or(|expiry| {
+                    expiry.as_secs().saturating_mul(1000)
+                        < retry_after.as_millis().saturating_add(1000)
+                })
+            {
+                errors.push(ValidationError::invalid(
+                    Property::GreylistRetryAfter,
+                    "Greylist retry interval must be positive and at least one second shorter than greylist expiry.",
+                ));
+            }
+        }
         let value = &self.score_discard;
         if *value > Float::new(100.0) {
             errors.push(ValidationError::max_value(Property::ScoreDiscard, 100));
@@ -72656,7 +72671,10 @@ impl Pickle for SpamSettings {
         if self.qr_code_fetch_remote {
             bitmap |= 1 << 6;
         }
-        let block = crate::pickle::begin_block(out, 18, 7, bitmap);
+        if self.greylist_retry_after.is_some() {
+            bitmap |= 1 << 7;
+        }
+        let block = crate::pickle::begin_block(out, 19, 8, bitmap);
         if let Some(value) = &self.greylist_for {
             value.pickle(out);
         }
@@ -72674,6 +72692,9 @@ impl Pickle for SpamSettings {
         self.redirect_cache_ttl.pickle(out);
         self.qr_code_max_images.pickle(out);
         self.qr_code_max_image_size.pickle(out);
+        if let Some(value) = &self.greylist_retry_after {
+            value.pickle(out);
+        }
         crate::pickle::end_block(out, block);
     }
 
@@ -72760,6 +72781,11 @@ impl Pickle for SpamSettings {
             2097152u64
         };
         let field17: bool = if block.has(17) { block.flag(6) } else { false };
+        let field18: Option<Duration> = if block.has(18) && block.flag(7) {
+            Some(Pickle::unpickle(stream)?)
+        } else {
+            None
+        };
         stream.close_block(block);
         Some(Self {
             trust_contacts: field0,
@@ -72780,6 +72806,7 @@ impl Pickle for SpamSettings {
             qr_code_max_images: field15,
             qr_code_max_image_size: field16,
             qr_code_fetch_remote: field17,
+            greylist_retry_after: field18,
         })
     }
 }
@@ -72805,6 +72832,7 @@ impl Default for SpamSettings {
             qr_code_max_images: 4u64,
             qr_code_max_image_size: 2097152u64,
             qr_code_fetch_remote: false,
+            greylist_retry_after: None,
         }
     }
 }
@@ -72824,6 +72852,10 @@ impl IntoValue for SpamSettings {
         map.insert_unchecked(
             Property::GreylistFor,
             self.greylist_for.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::GreylistRetryAfter,
+            self.greylist_retry_after.into_value_with(opts),
         );
         map.insert_unchecked(
             Property::ScoreDiscard,
@@ -72896,6 +72928,7 @@ impl RegistryJsonPropertyPatch for SpamSettings {
             Some(Property::TrustContacts) => self.trust_contacts.patch(pointer, value),
             Some(Property::Enable) => self.enable.patch(pointer, value),
             Some(Property::GreylistFor) => self.greylist_for.patch(pointer, value),
+            Some(Property::GreylistRetryAfter) => self.greylist_retry_after.patch(pointer, value),
             Some(Property::ScoreDiscard) => self.score_discard.patch(pointer, value),
             Some(Property::ScoreReject) => self.score_reject.patch(pointer, value),
             Some(Property::ScoreSpam) => self.score_spam.patch(pointer, value),
