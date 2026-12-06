@@ -9,6 +9,7 @@ on:
       - win2008r2-smtp-greet
     paths:
       - .github/workflows/win2008r2.yml
+      - scripts/ci/win2008r2/*.ps1
   workflow_dispatch:
 
 permissions:
@@ -38,91 +39,20 @@ jobs:
 
       - name: Report toolchain and target availability
         shell: pwsh
-        run: |
-          rustc --version --verbose
-          cargo --version
-          rustup component list --installed
-          git rev-parse HEAD
-          $targets = rustc --print target-list
-          if ($targets -notcontains "x86_64-win7-windows-msvc") {
-            throw "Rust toolchain does not recognize x86_64-win7-windows-msvc"
-          }
+        run: . ./scripts/ci/win2008r2/Confirm-Toolchain.ps1
 
       - name: Build a minimal Windows 7 / Server 2008 R2 target program
         shell: pwsh
-        run: |
-          $smoke = Join-Path $env:RUNNER_TEMP "win7-smoke"
-          cargo +nightly init --bin --name win7_smoke $smoke
-          if ($LASTEXITCODE -ne 0) { throw "cargo init failed" }
-          @'
-          fn main() {
-              println!("Windows NT 6.1 target smoke test");
-          }
-          '@ | Set-Content -Path (Join-Path $smoke "src\main.rs") -Encoding utf8
-          cargo +nightly -Z build-std=std,panic_abort build --release --target x86_64-win7-windows-msvc --manifest-path (Join-Path $smoke "Cargo.toml")
-          if ($LASTEXITCODE -ne 0) { throw "Windows 7 target smoke build failed" }
+        run: . ./scripts/ci/win2008r2/Test-Win7Target.ps1
 
       - name: Build Stalwart with SQLite, PostgreSQL, RocksDB, S3, Redis, Keep, NATS, Enterprise, Exchange
         shell: pwsh
-        run: |
-          cargo +nightly -Z build-std=std,panic_abort build --release --locked --target x86_64-win7-windows-msvc -p stalwart --no-default-features --features "sqlite postgres rocks s3 redis keep nats enterprise exchange"
-          if ($LASTEXITCODE -ne 0) { throw "Stalwart cross-target build failed" }
+        run: . ./scripts/ci/win2008r2/Build-Stalwart.ps1
 
       - name: Stage executable, runtime tests, and optional extensions sample; record SHA256
         if: success()
         shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $artifactDir = Join-Path $env:RUNNER_TEMP "stalwart-win2008r2-artifact"
-          $exe = "target\x86_64-win7-windows-msvc\release\stalwart.exe"
-          $testDir = "runtime-tests"
-          $extensions = "resources\extensions.json"
-          if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
-            throw "Expected stalwart.exe not found"
-          }
-          if (-not (Test-Path -LiteralPath $testDir -PathType Container)) {
-            throw "Expected runtime-tests directory not found"
-          }
-          $testRoot = (Resolve-Path -LiteralPath $testDir).Path
-          $testFiles = @(Get-ChildItem -LiteralPath $testRoot -Recurse -File -Force)
-          if ($testFiles.Count -eq 0) {
-            throw "runtime-tests directory is empty"
-          }
-          if (Test-Path -LiteralPath $artifactDir) {
-            throw "Artifact staging directory already exists"
-          }
-          New-Item -ItemType Directory -Path $artifactDir | Out-Null
-          Copy-Item -LiteralPath $exe -Destination $artifactDir
-          Copy-Item -LiteralPath $testDir -Destination $artifactDir -Recurse -Force
-          if (Test-Path -LiteralPath $extensions -PathType Leaf) {
-            Copy-Item -LiteralPath $extensions -Destination $artifactDir
-          } elseif ($env:GITHUB_REF_NAME -eq "win2008r2-smtp-greet") {
-            throw "Expected SMTP-GREET-01 extensions.json sample not found"
-          }
-
-          $stagedTests = Join-Path $artifactDir "runtime-tests"
-          $packagedTests = @(Get-ChildItem -LiteralPath $stagedTests -Recurse -File -Force)
-          if ($packagedTests.Count -ne $testFiles.Count) {
-            throw "Packaged runtime test file count differs from source"
-          }
-          foreach ($file in $testFiles) {
-            $relative = $file.FullName.Substring($testRoot.Length + 1)
-            $packaged = Join-Path $stagedTests $relative
-            if (-not (Test-Path -LiteralPath $packaged -PathType Leaf)) {
-              throw "Missing runtime test in staging: $relative"
-            }
-            $sourceHash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
-            $packagedHash = (Get-FileHash -LiteralPath $packaged -Algorithm SHA256).Hash
-            if ($sourceHash -ne $packagedHash) {
-              throw "Runtime test content changed in staging: $relative"
-            }
-          }
-          Write-Host "Verified $($testFiles.Count) runtime test file(s), preserving directory layout."
-          Get-ChildItem -LiteralPath $artifactDir -Recurse -File -Force | Sort-Object FullName | ForEach-Object {
-            $relative = $_.FullName.Substring($artifactDir.Length + 1)
-            $hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
-            Write-Host ("SHA256 {0} {1} bytes {2}" -f $relative, $_.Length, $hash)
-          }
+        run: . ./scripts/ci/win2008r2/Stage-Artifact.ps1
 
       - name: Upload experimental build and runtime tests
         if: success()
