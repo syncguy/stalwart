@@ -128,6 +128,7 @@ pub struct SessionParameters {
     // Ehlo parameters
     pub ehlo_require: bool,
     pub ehlo_reject_non_fqdn: bool,
+    pub(crate) greeting_policy: crate::inbound::greeting_policy::GreetingPolicy,
 
     // Auth parameters
     pub auth_require: bool,
@@ -257,6 +258,7 @@ impl Session<common::network::stream::NullIo> {
                 timeout: Default::default(),
                 ehlo_require: Default::default(),
                 ehlo_reject_non_fqdn: Default::default(),
+                greeting_policy: Default::default(),
                 auth_require: Default::default(),
                 auth_errors_max: Default::default(),
                 auth_errors_wait: Default::default(),

@@ -62,6 +62,7 @@ pub struct SpamFilterConfig {
     pub card_is_ham: bool,
     pub trusted_reply: bool,
     pub grey_list_expiry: Option<u64>,
+    pub greylist_retry_after_ms: Option<u64>,
 
     pub dnsbl: DnsBlConfig,
     pub rules: SpamFilterRules,
@@ -286,6 +287,7 @@ impl SpamFilterConfig {
                 spam_threshold: spam.score_spam.into_inner() as f32,
             },
             grey_list_expiry: spam.greylist_for.map(|d| d.into_inner().as_secs()),
+            greylist_retry_after_ms: spam.greylist_retry_after.map(|d| d.as_millis()),
             spam_rules_url: spam.spam_filter_rules_url,
             url_client: OutboundClient::new(
                 utils::http::http_client_builder(false)

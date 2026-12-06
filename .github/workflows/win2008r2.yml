@@ -1,12 +1,11 @@
 # Stalwart: extended NT 6.1 build with Exchange protocols and operator runtime tests.
-# 2026-12-04: common packaging for compatibility and SMTP-GREET-01 branches.
+# Unified Windows compatibility and SMTP gateway working branch.
 name: Windows Server 2008 R2 compatibility experiment
 
 on:
   push:
     branches:
       - win2008r2
-      - win2008r2-smtp-greet
     paths:
       - .github/workflows/win2008r2.yml
       - scripts/ci/win2008r2/*.ps1
@@ -49,7 +48,7 @@ jobs:
         shell: pwsh
         run: . ./scripts/ci/win2008r2/Build-Stalwart.ps1
 
-      - name: Stage executable, runtime tests, and optional extensions sample; record SHA256
+      - name: Stage executable, runtime tests, and required extensions sample; record SHA256
         if: success()
         shell: pwsh
         run: . ./scripts/ci/win2008r2/Stage-Artifact.ps1

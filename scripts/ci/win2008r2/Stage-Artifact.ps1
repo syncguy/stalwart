@@ -22,7 +22,7 @@ Copy-Item -LiteralPath $exe -Destination $artifactDir
 Copy-Item -LiteralPath $testDir -Destination $artifactDir -Recurse -Force
 if (Test-Path -LiteralPath $extensions -PathType Leaf) {
   Copy-Item -LiteralPath $extensions -Destination $artifactDir
-} elseif ($env:GITHUB_REF_NAME -eq "win2008r2-smtp-greet") {
+} else {
   throw "Expected SMTP-GREET-01 extensions.json sample not found"
 }
 

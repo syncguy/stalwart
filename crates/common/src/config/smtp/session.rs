@@ -28,6 +28,9 @@ use std::{
     time::Duration,
 };
 
+mod greeting_policy;
+pub use greeting_policy::GreetingPolicyConfig;
+
 #[derive(Clone)]
 pub struct SessionConfig {
     pub timeout: IfBlock,
@@ -65,6 +68,7 @@ pub struct Ehlo {
     pub script: IfBlock,
     pub require: IfBlock,
     pub reject_non_fqdn: IfBlock,
+    pub greeting_policy: Option<GreetingPolicyConfig>,
 }
 
 #[derive(Clone)]
@@ -260,6 +264,7 @@ impl SessionConfig {
                 ),
             },
             ehlo: Ehlo {
+                greeting_policy: Some(GreetingPolicyConfig::default()),
                 script: bp.compile_expr(ObjectType::MtaStageEhlo.singleton(), &ehlo.ctx_script()),
                 require: bp.compile_expr(ObjectType::MtaStageEhlo.singleton(), &ehlo.ctx_require()),
                 reject_non_fqdn: bp.compile_expr(

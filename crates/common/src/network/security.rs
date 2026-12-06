@@ -36,8 +36,12 @@ use types::id::Id;
 use utils::glob::{GlobPattern, MatchType};
 use zxcvbn::Score;
 
+mod greeting_allowlist;
+use greeting_allowlist::GreetingAllowlist;
+
 #[derive(Debug, Clone)]
 pub struct Security {
+    greeting_allowlist: GreetingAllowlist,
     pub allowed_ip_addresses: AHashSet<IpWithTtl<IpAddr>>,
     pub allowed_ip_networks: Vec<IpWithTtl<IpAddrOrMask>>,
     pub has_allowed_networks: bool,
@@ -85,7 +89,12 @@ pub struct IpWithTtl<T: PartialEq + Eq + Hash> {
 }
 
 impl Security {
+    pub fn is_explicit_greeting_ip_allowed(&self, ip: IpAddr) -> bool {
+        self.greeting_allowlist.contains(ip, now())
+    }
+
     pub async fn parse(bp: &mut Bootstrap) -> Self {
+        let mut greeting_allowlist = GreetingAllowlist::default();
         let mut allowed_ip_addresses = AHashSet::new();
         let mut allowed_ip_networks = Vec::new();
         let mut expired_allows = Vec::new();
@@ -95,6 +104,11 @@ impl Security {
             let id = ip.id;
             let revision = ip.revision;
             let ip = ip.object;
+            greeting_allowlist.insert(
+                ip.address.clone(),
+                ip.expires_at.as_ref().map(|dt| dt.timestamp()),
+                now,
+            );
             let expires_at = ip
                 .expires_at
                 .as_ref()
@@ -176,6 +190,7 @@ impl Security {
         let security = bp.setting_infallible::<structs::Security>().await;
         let auth = bp.setting_infallible::<structs::Authentication>().await;
         Security {
+            greeting_allowlist,
             has_allowed_networks: !allowed_ip_networks.is_empty(),
             allowed_ip_addresses,
             allowed_ip_networks,

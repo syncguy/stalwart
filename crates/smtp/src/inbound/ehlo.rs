@@ -35,7 +35,13 @@ impl<T: SessionStream> Session<T> {
                     .await?;
                 return Err(());
             }
+        }
 
+        if self.reject_ip_greeting(domain.as_ref()).await? {
+            return Ok(());
+        }
+
+        if domain != self.data.helo_domain {
             // Reject non-FQDN EHLO domains - simply checks that the hostname has at least one dot
             if self.params.ehlo_reject_non_fqdn && !has_valid_labels(domain.as_ref()) {
                 trc::event!(

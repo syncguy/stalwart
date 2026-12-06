@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "smtp": {
+    "greeting": {
+      "rejectBareIp": false,
+      "rejectBracketedIp": false,
+      "tarpitSeconds": 0
+    }
+  }
+}
