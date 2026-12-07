@@ -1,5 +1,6 @@
 # Stalwart: extended NT 6.1 build with Exchange protocols and operator runtime tests.
 # Unified Windows compatibility and SMTP gateway working branch.
+# 2026-12-07: operator-authorized Stalwart 1.2.4 baseline build.
 name: Windows Server 2008 R2 compatibility experiment
 
 on:
