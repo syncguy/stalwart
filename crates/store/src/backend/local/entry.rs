@@ -8,13 +8,16 @@ use crate::Deserialize;
 use std::{
     borrow::Borrow,
     hash::{Hash, Hasher},
-    sync::atomic::{AtomicI64, AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},
 };
 
 const INLINE_KEY_LEN: usize = 46;
-const EXPIRY_MASK: u64 = (1 << 62) - 1;
-const COUNTER_RANK: u64 = 0;
-const VALUE_RANK: u64 = 1 << 62;
+// Greylisting is expendable before unrelated native counters/values.
+const EXPIRY_MASK: u64 = (1 << 61) - 1;
+const GREYLIST_PENDING_RANK: u64 = 0;
+const GREYLIST_CONFIRMED_RANK: u64 = 1 << 61;
+const COUNTER_RANK: u64 = 2 << 61;
+const VALUE_RANK: u64 = 3 << 61;
 
 pub(super) const NEVER: u64 = u64::MAX;
 const DEAD: u64 = 0;
@@ -38,6 +41,10 @@ enum Payload {
     Counter(AtomicI64),
     Lock,
     Lease(u64),
+    Greylist {
+        first_seen_ms: u64,
+        confirmed: AtomicBool,
+    },
 }
 
 pub(super) enum Liveness {
@@ -140,6 +147,45 @@ impl Entry {
         }
     }
 
+    pub(super) fn greylist(first_seen_ms: u64, expires: u64) -> Self {
+        Entry {
+            expires: AtomicU64::new(expires),
+            payload: Payload::Greylist {
+                first_seen_ms,
+                confirmed: AtomicBool::new(false),
+            },
+        }
+    }
+
+    pub(super) fn is_greylist(&self) -> bool {
+        matches!(self.payload, Payload::Greylist { .. })
+    }
+
+    // A confirmed pair still obeys the current retry threshold after reload.
+    // Promotion never changes first-seen or expiry, and never revives a dead entry.
+    pub(super) fn greylist_retry(
+        &self,
+        now_ms: u64,
+        retry_after_ms: u64,
+    ) -> Option<bool> {
+        let Payload::Greylist {
+            first_seen_ms,
+            confirmed,
+        } = &self.payload
+        else {
+            return None;
+        };
+        let now = now_ms / 1000;
+        let eligible = self.is_live(now)
+            && now_ms
+                .checked_sub(*first_seen_ms)
+                .is_some_and(|age| age >= retry_after_ms);
+        if eligible {
+            confirmed.store(true, Ordering::Release);
+        }
+        Some(eligible && self.is_live(now))
+    }
+
     #[inline]
     pub(super) fn is_lease(&self, token: u64) -> bool {
         matches!(self.payload, Payload::Lease(owner) if owner == token)
@@ -186,7 +232,7 @@ impl Entry {
             Payload::Value(value) => T::deserialize(value).map(Some),
             Payload::Lock => T::deserialize(&[]).map(Some),
             Payload::Lease(token) => T::deserialize(&token.to_be_bytes()).map(Some),
-            Payload::Counter(_) => Ok(None),
+            Payload::Counter(_) | Payload::Greylist { .. } => Ok(None),
         }
     }
 
@@ -194,7 +240,7 @@ impl Entry {
     pub(super) fn counter_value(&self) -> i64 {
         match &self.payload {
             Payload::Counter(counter) => counter.load(Ordering::Relaxed),
-            Payload::Value(_) | Payload::Lock | Payload::Lease(_) => 0,
+            _ => 0,
         }
     }
 
@@ -232,6 +278,13 @@ impl Entry {
 
     pub(super) fn eviction_score(&self) -> Option<u64> {
         let rank = match self.payload {
+            Payload::Greylist { ref confirmed, .. } => {
+                if confirmed.load(Ordering::Acquire) {
+                    GREYLIST_CONFIRMED_RANK
+                } else {
+                    GREYLIST_PENDING_RANK
+                }
+            }
             Payload::Counter(_) => COUNTER_RANK,
             Payload::Value(_) => VALUE_RANK,
             Payload::Lock | Payload::Lease(_) => return None,
