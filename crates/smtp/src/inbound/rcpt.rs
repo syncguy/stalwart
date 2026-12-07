@@ -49,6 +49,31 @@ impl<T: SessionStream> Session<T> {
             }
         }
 
+        // Take the live policy once per RCPT. The connection-wide attempt budget
+        // is checked before directory lookup, scripts, hooks and new cache keys.
+        // RSET, a new MAIL transaction and STARTTLS do not reset this counter.
+        let greylist_server = self.server.inner.build_server();
+        if self.data.authenticated_as.is_none() {
+            self.data.rcpt_attempts = self.data.rcpt_attempts.saturating_add(1);
+            let limit = greylist_attempt_limit(self.params.rcpt_max);
+            if greylist_server.core.spam.grey_list_expiry.is_some()
+                && greylist_server.core.spam.greylist_retry_after_ms.is_some()
+                && self.data.rcpt_attempts > limit
+            {
+                // Do not count a greylist refusal as an invalid mailbox/fail2ban
+                // error, or discard recipients which were already accepted.
+                trc::event!(
+                    Smtp(SmtpEvent::TooManyRecipients),
+                    SpanId = self.data.session_id,
+                    Limit = limit,
+                    Details = "Timed greylist RCPT attempt budget exceeded.",
+                );
+                return self
+                    .write(b"452 4.5.3 Too many recipient attempts; reconnect later.\r\n")
+                    .await;
+            }
+        }
+
         if self.data.mail_from.is_none() {
             trc::event!(
                 Smtp(SmtpEvent::MailFromMissing),
@@ -289,8 +314,7 @@ impl<T: SessionStream> Session<T> {
         }
 
         if self.is_allowed().await {
-            // Read the current policy even on an SMTP connection opened before a reload.
-            let greylist_server = self.server.inner.build_server();
+            // Use the same current policy snapshot as the early command budget.
             if let Some(greylist_duration) = greylist_server
                 .core
                 .spam
@@ -574,9 +598,14 @@ impl<T: SessionStream> Session<T> {
     }
 }
 
-// The extra byte gives timestamp entries a different key length from legacy
-// existence-only entries. Changing a positive retry interval does not change this key.
-const GREYLIST_TIMED_VERSION: u8 = 1;
+// Legacy existence-only keys, remote lease tokens (v1) and local evictable
+// states (v2) must not collide. Positive policy changes keep the same key.
+const GREYLIST_TIMED_REMOTE_VERSION: u8 = 1;
+const GREYLIST_TIMED_LOCAL_VERSION: u8 = 2;
+
+fn greylist_attempt_limit(rcpt_max: usize) -> usize {
+    rcpt_max.saturating_mul(4).max(1)
+}
 
 async fn timed_greylist(
     store: &InMemoryStore,
@@ -596,9 +625,20 @@ async fn timed_greylist(
         })?;
 
     let mut timed_key = [0u8; blake3::OUT_LEN + 1];
-    timed_key[0] = GREYLIST_TIMED_VERSION;
     timed_key[1..].copy_from_slice(digest);
+    if let InMemoryStore::Local(local) = store {
+        timed_key[0] = GREYLIST_TIMED_LOCAL_VERSION;
+        return local.check_greylist(
+            KeyValue::<()>::build_key(KV_GREYLIST, timed_key),
+            now_ms,
+            expiry_secs,
+            retry_after_ms,
+        );
+    }
 
+    // Remote stores retain their existing contract. Their eviction and capacity
+    // policies are not equivalent to the bounded LocalStore implementation.
+    timed_key[0] = GREYLIST_TIMED_REMOTE_VERSION;
     // Atomically insert the first-seen timestamp only if the key is absent.
     // Existing entries must never have their first-seen time or TTL refreshed.
     if store
@@ -670,6 +710,14 @@ mod timed_greylist_tests {
         assert!(greylist_retry_allowed(first + 1_000_000, first, 40_000));
         assert!(!greylist_retry_allowed(first - 1, first, 40_000));
         assert!(!greylist_retry_allowed(first, 0, 40_000));
+    }
+
+    #[test]
+    fn attempt_budget_is_independent_of_accepted_recipients() {
+        assert_eq!(greylist_attempt_limit(100), 400);
+        assert_eq!(greylist_attempt_limit(1), 4);
+        assert_eq!(greylist_attempt_limit(0), 1);
+        assert_eq!(greylist_attempt_limit(usize::MAX), usize::MAX);
     }
 
     #[test]
