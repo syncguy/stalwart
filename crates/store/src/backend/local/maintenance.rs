@@ -37,10 +37,19 @@ impl LocalStore {
         self.state.len.fetch_sub(1, Ordering::AcqRel);
     }
 
+    // A live entry contributes to both counters iff it is a Greylist entry.
+    #[inline]
+    fn release_entry(&self, entry: &Entry) {
+        if entry.is_greylist() {
+            self.state.greylist_len.fetch_sub(1, Ordering::AcqRel);
+        }
+        self.release();
+    }
+
     #[inline]
     pub(super) fn kill(&self, entry: &Entry) {
         if entry.mark_dead() {
-            self.release();
+            self.release_entry(entry);
         }
     }
 
@@ -48,7 +57,7 @@ impl LocalStore {
         match entry.mark_dead_if_expired(now) {
             Liveness::Live => false,
             Liveness::Expired => {
-                self.release();
+                self.release_entry(entry);
                 true
             }
             Liveness::Dead => true,
@@ -61,7 +70,7 @@ impl LocalStore {
             .retain(|_, entry| !self.kill_expired(entry, now));
     }
 
-    fn sweep_if_due(&self, now: u64) {
+    pub(super) fn sweep_if_due(&self, now: u64) {
         let next_sweep = self.state.next_sweep.load(Ordering::Relaxed);
         if now >= next_sweep
             && self
