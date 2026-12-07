@@ -5,6 +5,7 @@
  */
 
 mod entry;
+mod greylist;
 mod maintenance;
 #[cfg(all(test, stalwart_tests))]
 #[rustfmt::skip]
@@ -27,12 +28,14 @@ pub struct LocalStore {
     max_entries: usize,
     eviction_batch: usize,
     eviction: Mutex<()>,
+    greylist_admission: Mutex<greylist::Admission>,
 }
 
 #[repr(align(128))]
 struct SharedState {
     len: AtomicUsize,
     next_sweep: AtomicU64,
+    greylist_len: AtomicUsize,
 }
 
 impl LocalStore {
@@ -49,10 +52,12 @@ impl LocalStore {
             state: SharedState {
                 len: AtomicUsize::new(0),
                 next_sweep: AtomicU64::new(0),
+                greylist_len: AtomicUsize::new(0),
             },
             max_entries,
             eviction_batch: (max_entries / Self::EVICTION_DIVISOR).max(1),
             eviction: Mutex::new(()),
+            greylist_admission: Mutex::new(greylist::Admission::default()),
         }
     }
 
