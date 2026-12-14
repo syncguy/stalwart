@@ -1,6 +1,6 @@
 # Stalwart: extended NT 6.1 build with Exchange protocols and operator runtime tests.
 # Unified Windows compatibility and SMTP gateway working branch.
-# 2026-12-07: operator-authorized Stalwart 1.2.4 timed Greylisting cache and RCPT budget build (be1043b9c86b).
+# 2026-12-15: operator-authorized Stalwart 1.3.0 compatibility build (candidate 283bbb2ac71ec9c94fc9d784f85f12bb97ba8a3f).
 name: Windows Server 2008 R2 compatibility experiment
 
 on:
