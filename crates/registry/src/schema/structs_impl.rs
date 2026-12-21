@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -47089,7 +47089,7 @@ impl Pickle for Exchange {
         let field2: u64 = if block.has(2) {
             Pickle::unpickle(stream)?
         } else {
-            52428800
+            67108864
         };
         let field3: u64 = if block.has(3) {
             Pickle::unpickle(stream)?
@@ -47123,7 +47123,7 @@ impl Default for Exchange {
         Self {
             enable: false,
             ews_version: EwsVersion::Exchange2016,
-            max_request_size: 52428800,
+            max_request_size: 67108864,
             max_devices: 16u64,
             max_heartbeat: Duration::from_millis(3540000),
             max_object_size: 262144,
